@@ -1,6 +1,5 @@
-// Package report renders the fleet state for humans (console tables) and
-// machines (Prometheus metrics), so the demo shows exactly where everything
-// is running and what each layer is doing.
+// Package report renders fleet state for humans (console tables) and
+// machines (Prometheus metrics).
 package report
 
 import (
@@ -100,7 +99,7 @@ func ServeMetrics(listenAddr string) {
 	}()
 }
 
-// FleetTable prints the fleet state table everyone watches during demos.
+// FleetTable prints the fleet state table.
 func FleetTable(out *os.File, fleet []*device.Device, phase string, uptime string) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n┌─ FLEET STATE ─ scenario: %s ─ uptime %s ─────────────────────────────┐\n", phase, uptime)

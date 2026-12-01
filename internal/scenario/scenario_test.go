@@ -26,7 +26,7 @@ func TestEngineRotatesPhases(t *testing.T) {
 	if e.Current().Kind != CrashStorm {
 		t.Fatalf("phase = %s, want crash-storm", e.Current().Kind)
 	}
-	// Skip past crash-storm and network-out; wraps back to steady.
+	// Skip ahead past crash-storm; lands on network-outage.
 	if !e.Advance(start.Add(60 * time.Second)) {
 		t.Fatal("no advance")
 	}

@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// Config for the live link.
+// Config holds billing-service connection settings.
 type Config struct {
 	URL    string
 	APIKey string
@@ -26,7 +26,7 @@ type Config struct {
 	Client *http.Client
 }
 
-// ConfigFromEnv loads the link.
+// ConfigFromEnv reads billing configuration from the environment.
 func ConfigFromEnv() Config {
 	return Config{
 		URL:    strings.TrimRight(strings.TrimSpace(os.Getenv("BILLING_URL")), "/"),
