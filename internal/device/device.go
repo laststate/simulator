@@ -140,7 +140,7 @@ type Behavior struct {
 	BootLoop  bool    // devices constantly reboot
 }
 
-// Generate produces the next event for the device. isFault decides the
+// Generate produces the next event for the device. kind decides the
 // category; callers usually derive it from Behavior.ErrorRate. The whole
 // body runs under the device lock so concurrent schedulers are safe.
 func (d *Device) Generate(kind FaultKind, forceBoot bool) *lep.Envelope {

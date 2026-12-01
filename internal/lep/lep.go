@@ -133,7 +133,7 @@ func Encode(version uint8, eventType, arch, flags uint8, seq, eventID uint32, tl
 }
 
 // Validate checks magic, version, declared length and both CRCs. It returns
-// ErrBadEnvelope describing the first structural problem found.
+// ErrBadEnvelope on the first structural problem found.
 func Validate(raw []byte) error {
 	if len(raw) < HeaderSize+TrailerCRC {
 		return ErrBadEnvelope

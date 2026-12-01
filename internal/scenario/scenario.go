@@ -70,7 +70,7 @@ func DefaultScript() []Phase {
 	}
 }
 
-// Single builds a script that loops one scenario forever (for focused tests).
+// Single builds a script that loops one scenario forever.
 func Single(kind Kind) []Phase {
 	switch kind {
 	case CrashStorm:

@@ -59,4 +59,4 @@ func serveFakeRelay(conn net.Conn) {
 	}
 }
 
-var _ = io.Discard // keep io imported for future use
+var _ = io.Discard
