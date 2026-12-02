@@ -1,7 +1,7 @@
-// Command simulator drives a fleet of virtual devices running Latch
-// firmware against a real Relay gateway, demonstrating the full LastState
-// platform: LEP encoding, every ingest transport, LSAK acknowledgements,
-// offline buffering, and scripted incident scenarios.
+// Command simulator drives synthetic LEP events from a virtual fleet against
+// a Relay gateway, demonstrating the service path: ingest transports, LSAK
+// acknowledgements, offline buffering, and scripted incident scenarios. It
+// does not execute the Latch firmware runtime.
 //
 // Layers exercised:
 //
@@ -69,6 +69,10 @@ func loadConfig() config {
 	}
 	if cfg.BatchSize <= 0 {
 		cfg.BatchSize = 5
+	}
+	if cfg.BatchSize > 100 {
+		log.Printf("SIMULATOR_BATCH_SIZE=%d exceeds Relay's 100-event limit; capping to 100", cfg.BatchSize)
+		cfg.BatchSize = 100
 	}
 	if cfg.DeviceCount <= 0 {
 		cfg.DeviceCount = 5
@@ -245,7 +249,7 @@ func main() {
 }
 
 // ackTracker correlates LSAK acknowledgements with the device that sent the
-// envelope, crediting the Accepted counter on the TCP (ACK-capable) path.
+// envelope and associates the response with the simulator's send attempt.
 type ackTracker struct {
 	mu   sync.Mutex
 	devs map[string]*device.Device
@@ -278,15 +282,25 @@ func (t *ackTracker) settled(eventID uint32, status uint8) {
 	if !known {
 		return
 	}
-	if status == lep.AckStored || status == lep.AckDuplicate {
-		dev.Stats.Accepted.Add(1)
+	marker := "✓"
+	if status != lep.AckStored && status != lep.AckDuplicate {
+		marker = "✗"
 	}
-	log.Printf("  ✓ [lsak] %s event %08x: %s", dev.ID(), eventID, lep.AckName(status))
+	log.Printf("  %s [lsak] %s event %08x: %s", marker, dev.ID(), eventID, lep.AckName(status))
+}
+
+func (t *ackTracker) failed(eventID uint32, dev *device.Device) {
+	t.mu.Lock()
+	if t.pend[eventID] == dev {
+		delete(t.pend, eventID)
+	}
+	t.mu.Unlock()
 }
 
 func deliver(ctx context.Context, dev *device.Device, env *lep.Envelope, sender transport.Sender, m *report.Metrics, tracker *ackTracker) {
 	if sender == nil {
 		dev.Park(env)
+		m.BufferDepth.WithLabelValues(dev.ID()).Set(float64(dev.BufferDepth()))
 		return
 	}
 	dev.Stats.Sent.Add(1)
@@ -299,17 +313,22 @@ func deliver(ctx context.Context, dev *device.Device, env *lep.Envelope, sender 
 	err := sender.Send(ctx, env)
 	switch {
 	case err == nil:
-		if dev.Transport != device.TransportTCP {
-			// HTTP/UDP have no async ACK loop; delivery succeeded.
-			dev.Stats.Accepted.Add(1)
-		}
+		dev.Stats.Accepted.Add(1)
 		if billedCounter != nil {
 			billedCounter.Add(1)
 		}
 		log.Printf("  ⚡ [%s|%s] %s", dev.ID(), dev.Transport, env.Summary)
 	case ctx.Err() != nil:
+		if dev.Transport == device.TransportTCP {
+			tracker.failed(env.EventID, dev)
+		}
+		dev.Park(env)
+		m.BufferDepth.WithLabelValues(dev.ID()).Set(float64(dev.BufferDepth()))
 		return
 	default:
+		if dev.Transport == device.TransportTCP {
+			tracker.failed(env.EventID, dev)
+		}
 		m.SendErrors.WithLabelValues(dev.ID(), string(dev.Transport)).Inc()
 		dev.Park(env)
 		m.BufferDepth.WithLabelValues(dev.ID()).Set(float64(dev.BufferDepth()))
@@ -320,19 +339,32 @@ func deliver(ctx context.Context, dev *device.Device, env *lep.Envelope, sender 
 func flush(ctx context.Context, dev *device.Device, senders map[device.TransportKind]transport.Sender, m *report.Metrics) {
 	parked := dev.Drain()
 	sender := senders[dev.Transport]
+	if sender == nil {
+		dev.RestoreFront(parked)
+		m.BufferDepth.WithLabelValues(dev.ID()).Set(float64(dev.BufferDepth()))
+		return
+	}
 	ok := 0
-	for _, env := range parked {
-		if sender == nil {
-			dev.Park(env)
-			continue
+	for i, env := range parked {
+		if err := ctx.Err(); err != nil {
+			dev.RestoreFront(parked[i:])
+			break
 		}
 		dev.Stats.Sent.Add(1)
+		m.EventsSent.WithLabelValues(dev.ID(), string(dev.Transport)).Inc()
 		if err := sender.Send(ctx, env); err != nil {
+			dev.RestoreFront(parked[i:])
 			if ctx.Err() != nil {
-				return
+				break
 			}
-			dev.Park(env)
-			continue
+			m.SendErrors.WithLabelValues(dev.ID(), string(dev.Transport)).Inc()
+			log.Printf("  ✗ [%s|%s] flush stopped at event %08x (%v); %d events retained",
+				dev.ID(), dev.Transport, env.EventID, err, dev.BufferDepth())
+			break
+		}
+		dev.Stats.Accepted.Add(1)
+		if billedCounter != nil {
+			billedCounter.Add(1)
 		}
 		ok++
 	}
@@ -358,19 +390,22 @@ func sendBatch(ctx context.Context, fleet []*device.Device, batcher transport.Ba
 		envelopes = append(envelopes, env)
 		devs = append(devs, dev)
 	}
+	for _, dev := range devs {
+		dev.Stats.Sent.Add(1)
+		m.EventsSent.WithLabelValues(dev.ID(), "http-batch").Inc()
+	}
 	if err := batcher.SendBatch(ctx, envelopes); err != nil {
-		if ctx.Err() != nil {
-			return
-		}
 		for i, env := range envelopes {
 			devs[i].Park(env)
+			m.BufferDepth.WithLabelValues(devs[i].ID()).Set(float64(devs[i].BufferDepth()))
 		}
-		m.SendErrors.WithLabelValues("fleet", "http-batch").Inc()
-		log.Printf("  ✗ [batch] failed (%v); events buffered", err)
+		if ctx.Err() == nil {
+			m.SendErrors.WithLabelValues("fleet", "http-batch").Inc()
+			log.Printf("  ✗ [batch] failed (%v); events buffered", err)
+		}
 		return
 	}
 	for _, dev := range devs {
-		dev.Stats.Sent.Add(1)
 		dev.Stats.Accepted.Add(1)
 	}
 	if billedCounter != nil {

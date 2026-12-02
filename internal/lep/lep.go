@@ -84,11 +84,12 @@ type TLV struct {
 
 // Envelope is an encoded LEP event plus the identity the ACK path needs.
 type Envelope struct {
-	Raw     []byte
-	EventID uint32
-	Seq     uint32
-	Type    uint8
-	Summary string
+	Raw            []byte
+	EventID        uint32
+	IdempotencyKey string
+	Seq            uint32
+	Type           uint8
+	Summary        string
 }
 
 // ErrBadEnvelope is returned by Validate on structural corruption.
@@ -184,6 +185,9 @@ const (
 // ParseLSAK decodes one LSAK frame into (eventID, status).
 func ParseLSAK(frame []byte) (uint32, uint8, error) {
 	if len(frame) != LSAKSize || string(frame[0:4]) != LSAKMagic || frame[4] != LSAKVersion {
+		return 0, 0, ErrBadEnvelope
+	}
+	if frame[5] < AckStored || frame[5] > NackInternal || frame[6] != 0 || frame[7] != 0 {
 		return 0, 0, ErrBadEnvelope
 	}
 	return binary.LittleEndian.Uint32(frame[8:12]), frame[5], nil

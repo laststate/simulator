@@ -82,6 +82,14 @@ func TestParseLSAK(t *testing.T) {
 	if _, _, err := ParseLSAK(frame); err == nil {
 		t.Fatal("bad LSAK magic accepted")
 	}
+	for _, invalid := range [][]byte{
+		{'L', 'S', 'A', 'K', 1, 0, 0, 0, 0, 0, 0, 0},
+		{'L', 'S', 'A', 'K', 1, AckStored, 1, 0, 0, 0, 0, 0},
+	} {
+		if _, _, err := ParseLSAK(invalid); err == nil {
+			t.Fatalf("invalid LSAK accepted: %v", invalid)
+		}
+	}
 }
 
 func TestEncodeTLVsLayout(t *testing.T) {

@@ -28,6 +28,21 @@ func TestGenerateProducesValidEnvelopes(t *testing.T) {
 	}
 }
 
+func TestGeneratedEventsHaveStableUniqueDeliveryIDs(t *testing.T) {
+	firstDevice := New(Profile{DeviceID: "device-a", Architecture: lep.ArchCortexM}, TransportHTTP, 8)
+	secondDevice := New(Profile{DeviceID: "device-b", Architecture: lep.ArchCortexM}, TransportHTTP, 8)
+	first := firstDevice.Generate(FaultNone, false)
+	second := firstDevice.Generate(FaultNone, false)
+	other := secondDevice.Generate(FaultNone, false)
+
+	if first.IdempotencyKey == "" || first.IdempotencyKey == second.IdempotencyKey {
+		t.Fatalf("same-device idempotency keys are not unique: %q, %q", first.IdempotencyKey, second.IdempotencyKey)
+	}
+	if first.IdempotencyKey == other.IdempotencyKey {
+		t.Fatalf("cross-device idempotency key collision: %q", first.IdempotencyKey)
+	}
+}
+
 func TestGenerateCoversAllTransports(t *testing.T) {
 	fleet := DefaultFleet(5, 32)
 	seen := map[TransportKind]bool{}
@@ -60,6 +75,47 @@ func TestOfflineBufferFIFOAndOverflow(t *testing.T) {
 	if dev.BufferDepth() != 0 {
 		t.Fatal("buffer not cleared after drain")
 	}
+}
+
+func TestRestoreFrontPreservesUndeliveredFIFOBeforeNewEvidence(t *testing.T) {
+	dev := New(Profile{DeviceID: "restore-test", Architecture: lep.ArchCortexM}, TransportHTTP, 4)
+	for i := uint32(1); i <= 3; i++ {
+		dev.Park(&lep.Envelope{EventID: i})
+	}
+	parked := dev.Drain()
+	dev.Park(&lep.Envelope{EventID: 4})
+
+	dev.RestoreFront(parked[1:])
+	restored := dev.Drain()
+	if len(restored) != 3 || restored[0].EventID != 2 || restored[1].EventID != 3 || restored[2].EventID != 4 {
+		t.Fatalf("restored FIFO = %v", eventIDs(restored))
+	}
+}
+
+func TestRestoreFrontAppliesNewestWinsCapacity(t *testing.T) {
+	dev := New(Profile{DeviceID: "restore-overflow-test", Architecture: lep.ArchCortexM}, TransportHTTP, 3)
+	dev.Park(&lep.Envelope{EventID: 1})
+	dev.Park(&lep.Envelope{EventID: 2})
+	parked := dev.Drain()
+	dev.Park(&lep.Envelope{EventID: 3})
+	dev.Park(&lep.Envelope{EventID: 4})
+
+	dev.RestoreFront(parked)
+	restored := dev.Drain()
+	if len(restored) != 3 || restored[0].EventID != 2 || restored[1].EventID != 3 || restored[2].EventID != 4 {
+		t.Fatalf("restored FIFO = %v", eventIDs(restored))
+	}
+	if got := dev.Stats.Dropped.Load(); got != 1 {
+		t.Fatalf("dropped = %d, want 1", got)
+	}
+}
+
+func eventIDs(envelopes []*lep.Envelope) []uint32 {
+	ids := make([]uint32, len(envelopes))
+	for i, env := range envelopes {
+		ids[i] = env.EventID
+	}
+	return ids
 }
 
 func TestForceBootIncrementsBootCountAndRecharges(t *testing.T) {
