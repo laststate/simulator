@@ -8,10 +8,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,7 +67,7 @@ func (h *HTTP) do(ctx context.Context, method, path, contentType, idemKey string
 
 func (h *HTTP) Send(ctx context.Context, env *lep.Envelope) error {
 	resp, err := h.do(ctx, http.MethodPost, "/v1/ingest", "application/octet-stream",
-		fmt.Sprintf("evt-%08x", env.EventID), bytes.NewReader(env.Raw))
+		eventIdempotencyKey(env), bytes.NewReader(env.Raw))
 	if err != nil {
 		return err
 	}
@@ -78,26 +80,141 @@ func (h *HTTP) Send(ctx context.Context, env *lep.Envelope) error {
 }
 
 func (h *HTTP) SendBatch(ctx context.Context, envelopes []*lep.Envelope) error {
-	var buf bytes.Buffer
-	var count [4]byte
-	binary.LittleEndian.PutUint32(count[:], uint32(len(envelopes)))
-	buf.Write(count[:])
-	for _, env := range envelopes {
-		var length [4]byte
-		binary.LittleEndian.PutUint32(length[:], uint32(len(env.Raw)))
-		buf.Write(length[:])
-		buf.Write(env.Raw)
+	body, eventIDs, err := encodeBinaryBatch(envelopes)
+	if err != nil {
+		return err
 	}
 
 	resp, err := h.do(ctx, http.MethodPost, "/v1/events:batch", "application/vnd.laststate.batch.v1",
-		fmt.Sprintf("batch-%d", time.Now().UnixNano()), &buf)
+		fmt.Sprintf("batch-%d", time.Now().UnixNano()), bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return fmt.Errorf("http %d", resp.StatusCode)
+	}
+	const maxResponseSize = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
+	if err != nil {
+		return fmt.Errorf("read batch response: %w", err)
+	}
+	if len(raw) > maxResponseSize {
+		return fmt.Errorf("batch response exceeds %d bytes", maxResponseSize)
+	}
+	var result batchResponse
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return fmt.Errorf("decode batch response: %w", err)
+	}
+	return validateBatchResponse(eventIDs, result)
+}
+
+type batchResponse struct {
+	Accepted   []batchReceipt   `json:"accepted"`
+	Duplicates []batchReceipt   `json:"duplicates"`
+	Rejected   []batchRejection `json:"rejected"`
+}
+
+type batchReceipt struct {
+	EventID string `json:"event_id"`
+}
+
+type batchRejection struct {
+	EventID string `json:"event_id"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func encodeBinaryBatch(envelopes []*lep.Envelope) ([]byte, []string, error) {
+	if len(envelopes) == 0 || len(envelopes) > 100 {
+		return nil, nil, fmt.Errorf("batch size must be between 1 and 100")
+	}
+	eventIDs := make([]string, len(envelopes))
+	total := uint64(12)
+	maxInt := uint64(^uint(0) >> 1)
+	maxUint32 := uint64(^uint32(0))
+	for i, env := range envelopes {
+		if env == nil {
+			return nil, nil, fmt.Errorf("batch event %d is nil", i)
+		}
+		eventIDs[i] = eventIdempotencyKey(env)
+		if len(eventIDs[i]) > 0xffff || uint64(len(env.Raw)) > maxUint32 {
+			return nil, nil, fmt.Errorf("batch event %s exceeds binary format limits", eventIDs[i])
+		}
+		total += 2 + uint64(len(eventIDs[i])) + 4 + uint64(len(env.Raw))
+		if total > maxInt {
+			return nil, nil, fmt.Errorf("batch exceeds platform size limit")
+		}
+	}
+
+	out := make([]byte, int(total))
+	copy(out[:4], "LSBT")
+	out[4] = 1
+	binary.LittleEndian.PutUint32(out[8:12], uint32(len(envelopes)))
+	offset := 12
+	for i, env := range envelopes {
+		binary.LittleEndian.PutUint16(out[offset:offset+2], uint16(len(eventIDs[i])))
+		offset += 2
+		copy(out[offset:], eventIDs[i])
+		offset += len(eventIDs[i])
+		binary.LittleEndian.PutUint32(out[offset:offset+4], uint32(len(env.Raw)))
+		offset += 4
+		copy(out[offset:], env.Raw)
+		offset += len(env.Raw)
+	}
+	return out, eventIDs, nil
+}
+
+func eventIdempotencyKey(env *lep.Envelope) string {
+	if env.IdempotencyKey != "" {
+		return env.IdempotencyKey
+	}
+	return fmt.Sprintf("evt-%08x", env.EventID)
+}
+
+func validateBatchResponse(eventIDs []string, response batchResponse) error {
+	expected := make(map[string]struct{}, len(eventIDs))
+	for _, id := range eventIDs {
+		if _, exists := expected[id]; exists {
+			return fmt.Errorf("batch contains duplicate event ID %q", id)
+		}
+		expected[id] = struct{}{}
+	}
+	reported := make(map[string]struct{}, len(eventIDs))
+	var rejected []string
+	check := func(id string) error {
+		if _, exists := expected[id]; !exists {
+			return fmt.Errorf("batch response contains unknown event ID %q", id)
+		}
+		if _, exists := reported[id]; exists {
+			return fmt.Errorf("batch response contains event ID %q more than once", id)
+		}
+		reported[id] = struct{}{}
+		return nil
+	}
+	for _, receipt := range response.Accepted {
+		if err := check(receipt.EventID); err != nil {
+			return err
+		}
+	}
+	for _, receipt := range response.Duplicates {
+		if err := check(receipt.EventID); err != nil {
+			return err
+		}
+	}
+	for _, item := range response.Rejected {
+		if err := check(item.EventID); err != nil {
+			return err
+		}
+		rejected = append(rejected, fmt.Sprintf("%s: %s %s", item.EventID, item.Code, item.Message))
+	}
+	for _, id := range eventIDs {
+		if _, exists := reported[id]; !exists {
+			return fmt.Errorf("batch response omitted event ID %q", id)
+		}
+	}
+	if len(rejected) > 0 {
+		return fmt.Errorf("batch events rejected: %s", strings.Join(rejected, "; "))
 	}
 	return nil
 }
@@ -184,20 +301,32 @@ func COBSDecode(block []byte) ([]byte, error) {
 // AckHandler is called once per LSAK frame received from the Relay.
 type AckHandler func(eventID uint32, status uint8)
 
+type ackResult struct {
+	status uint8
+	err    error
+}
+
 // TCP maintains one persistent connection to the Relay TCP source, frames
-// envelopes with COBS, and reads LSAK acknowledgements asynchronously.
+// envelopes with COBS, and waits for their correlated LSAK acknowledgements.
 type TCP struct {
 	Addr    string
 	Handler AckHandler
 
-	mu      sync.Mutex
-	conn    net.Conn
-	pending map[uint32]struct{}
-	closed  bool
+	mu         sync.Mutex
+	writeMu    sync.Mutex
+	conn       net.Conn
+	pending    map[uint32]chan ackResult
+	ackTimeout time.Duration
+	closed     bool
 }
 
 func NewTCP(addr string, handler AckHandler) *TCP {
-	return &TCP{Addr: addr, Handler: handler, pending: make(map[uint32]struct{})}
+	return &TCP{
+		Addr:       addr,
+		Handler:    handler,
+		pending:    make(map[uint32]chan ackResult),
+		ackTimeout: 10 * time.Second,
+	}
 }
 
 func (t *TCP) Name() string { return "tcp" }
@@ -239,52 +368,135 @@ func (t *TCP) readAcks(conn net.Conn) {
 				}
 				carry = carry[lep.LSAKSize:]
 				t.mu.Lock()
+				pending := t.pending[id]
 				delete(t.pending, id)
 				t.mu.Unlock()
+				if pending != nil {
+					pending <- ackResult{status: status}
+				}
 				if t.Handler != nil {
 					t.Handler(id, status)
 				}
 			}
 		}
 		if err != nil {
-			t.mu.Lock()
-			if t.conn == conn {
-				t.conn = nil // force reconnect on next send
-			}
-			t.mu.Unlock()
+			t.failConnection(conn, fmt.Errorf("tcp: connection lost before LSAK: %w", err))
 			return
 		}
 	}
 }
 
 func (t *TCP) Send(ctx context.Context, env *lep.Envelope) error {
+	if env == nil {
+		return fmt.Errorf("tcp: nil envelope")
+	}
 	conn, err := t.ensureConn(ctx)
 	if err != nil {
 		return err
 	}
+	ack := make(chan ackResult, 1)
 	t.mu.Lock()
-	t.pending[env.EventID] = struct{}{}
+	if t.closed || t.conn != conn {
+		t.mu.Unlock()
+		return fmt.Errorf("tcp: connection unavailable")
+	}
+	if _, exists := t.pending[env.EventID]; exists {
+		t.mu.Unlock()
+		return fmt.Errorf("tcp: event %08x already awaiting LSAK", env.EventID)
+	}
+	t.pending[env.EventID] = ack
 	t.mu.Unlock()
 
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if _, err := conn.Write(COBSEncode(env.Raw)); err != nil {
-		t.mu.Lock()
-		if t.conn == conn {
-			t.conn = nil
+	t.writeMu.Lock()
+	deadline := time.Now().Add(10 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetWriteDeadline(deadline)
+	frame := COBSEncode(env.Raw)
+	for len(frame) > 0 {
+		n, writeErr := conn.Write(frame)
+		if writeErr != nil {
+			err = writeErr
+			break
 		}
-		t.mu.Unlock()
+		if n == 0 {
+			err = io.ErrShortWrite
+			break
+		}
+		frame = frame[n:]
+	}
+	t.writeMu.Unlock()
+	if err != nil {
+		t.failConnection(conn, fmt.Errorf("tcp: write failed before LSAK: %w", err))
 		return err
 	}
-	return nil
+
+	timeout := t.ackTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case result := <-ack:
+		if result.err != nil {
+			return result.err
+		}
+		if result.status != lep.AckStored && result.status != lep.AckDuplicate {
+			return fmt.Errorf("tcp: relay returned %s for event %08x", lep.AckName(result.status), env.EventID)
+		}
+		return nil
+	case <-ctx.Done():
+		t.removePending(env.EventID, ack)
+		return ctx.Err()
+	case <-timer.C:
+		t.removePending(env.EventID, ack)
+		return fmt.Errorf("tcp: timeout waiting for LSAK for event %08x", env.EventID)
+	}
+}
+
+func (t *TCP) removePending(eventID uint32, ack chan ackResult) {
+	t.mu.Lock()
+	if t.pending[eventID] == ack {
+		delete(t.pending, eventID)
+	}
+	t.mu.Unlock()
+}
+
+func (t *TCP) failConnection(conn net.Conn, cause error) {
+	var pending []chan ackResult
+	t.mu.Lock()
+	if t.conn == conn {
+		t.conn = nil
+		for id, ch := range t.pending {
+			pending = append(pending, ch)
+			delete(t.pending, id)
+		}
+	}
+	t.mu.Unlock()
+	_ = conn.Close()
+	for _, ch := range pending {
+		ch <- ackResult{err: cause}
+	}
 }
 
 func (t *TCP) Close() error {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.closed = true
-	if t.conn != nil {
-		_ = t.conn.Close()
-		t.conn = nil
+	pending := make([]chan ackResult, 0, len(t.pending))
+	for id, ch := range t.pending {
+		pending = append(pending, ch)
+		delete(t.pending, id)
+	}
+	conn := t.conn
+	t.conn = nil
+	t.mu.Unlock()
+	for _, ch := range pending {
+		ch <- ackResult{err: fmt.Errorf("tcp: closed before LSAK")}
+	}
+	if conn != nil {
+		_ = conn.Close()
 	}
 	return nil
 }

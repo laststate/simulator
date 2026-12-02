@@ -53,7 +53,7 @@ func DefaultScript() []Phase {
 			Duration: 40 * time.Second,
 			Behavior: device.Behavior{ErrorRate: 0.3},
 			Offline:  true,
-			Note:     "network outage: devices keep capturing evidence offline (buffered) while Relay delivery retries",
+			Note:     "device-side offline phase: evidence is buffered; Relay-to-Trace remains unchanged",
 		},
 		{
 			Kind:     Steady,

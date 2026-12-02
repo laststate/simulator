@@ -122,6 +122,25 @@ func (d *Device) Drain() []*lep.Envelope {
 	return out
 }
 
+// RestoreFront puts undelivered drained envelopes ahead of newer buffered
+// evidence, preserving FIFO order while retaining the ring's newest-wins cap.
+func (d *Device) RestoreFront(envelopes []*lep.Envelope) {
+	if len(envelopes) == 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	restored := make([]*lep.Envelope, 0, len(envelopes)+len(d.buffer))
+	restored = append(restored, envelopes...)
+	restored = append(restored, d.buffer...)
+	if overflow := len(restored) - d.bufCap; overflow > 0 {
+		restored = append([]*lep.Envelope(nil), restored[overflow:]...)
+		d.Stats.Dropped.Add(uint64(overflow))
+	}
+	d.buffer = restored
+}
+
 // FaultKind enumerates the failure catalog the fleet can produce.
 type FaultKind int
 
@@ -228,7 +247,15 @@ func (d *Device) Generate(kind FaultKind, forceBoot bool) *lep.Envelope {
 	}
 
 	raw := lep.Encode(lep.Version2, eventType, d.Profile.Architecture, 0, seq, eventID, tlvs)
-	return &lep.Envelope{Raw: raw, EventID: eventID, Seq: seq, Type: eventType, Summary: summary}
+	idempotencyKey := fmt.Sprintf("sim-%s-%x-%08x", d.ID(), d.Created.UnixNano(), seq)
+	return &lep.Envelope{
+		Raw:            raw,
+		EventID:        eventID,
+		IdempotencyKey: idempotencyKey,
+		Seq:            seq,
+		Type:           eventType,
+		Summary:        summary,
+	}
 }
 
 // tickTelemetryLocked drifts health values; caller must hold d.mu.
