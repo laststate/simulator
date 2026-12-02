@@ -1,8 +1,8 @@
 # LastState Fleet Simulator
 
-Simulates a fleet of embedded devices running Latch firmware against a real
-Relay gateway, so `docker compose up` brings the entire LastState platform up
-end to end — and you can watch every layer work.
+Simulates a virtual fleet emitting synthetic, Latch-compatible LEP events
+against a real Relay gateway, so `docker compose up` brings the LastState
+service pipeline up end to end — and you can watch every layer work.
 
 ```mermaid
 flowchart TB
@@ -47,8 +47,9 @@ Then watch:
 - **Simulator metrics** — http://localhost:9468/metrics
 
 > [!NOTE]
-> The simulator generates synthetic traffic with fixed device identities. It
-> exists to exercise the pipeline, not to benchmark it — event rates and
+> The simulator generates synthetic LEP traffic in Go; it does not execute the
+> Latch C runtime or qualify real hardware. It exercises the configured service
+> path, not a firmware/HIL path, and is not a benchmark — event rates and
 > timings are illustrative, not performance claims.
 
 ## Scenario timeline (demo mode)
@@ -57,11 +58,14 @@ Then watch:
 |---|---|---|
 | `steady` | 60s | heartbeats/logs flowing Relay → Trace |
 | `crash-storm` | 45s | hard faults, asserts, watchdogs; Trace groups them |
-| `network-outage` | 40s | `⧗` buffered events pile up; Relay delivery retries |
+| `network-outage` | 40s | virtual devices stop sending; `⧗` buffered events pile up |
 | `steady` (recovery) | 30s | `↻` flush of parked evidence; dedup by event ID |
 | `boot-loop` | 30s | reset cascade with rising boot counts |
 
 Pin one scenario with `SIM_SCENARIO=steady|crash-storm|network-outage|boot-loop`.
+The network-outage phase simulates device-side offline state; it does not inject
+packet loss or interrupt the separate Relay-to-Trace link. Exercise that
+delivery retry path independently when testing Trace availability.
 
 ## Configuration
 
