@@ -7,7 +7,7 @@ service pipeline up end to end — and you can watch every layer work.
 ```mermaid
 flowchart TB
     subgraph fleet["SIMULATED DEVICE FLEET"]
-        devices["stm32 · esp32 · nrf52 · riscv · linux-edge<br/>(LEP v2: identity, CPU/fault ctx, breadcrumbs)"]
+        devices["stm32 · esp32 · nrf52 · riscv · linux-edge<br/>(LEP v1: identity, CPU/fault ctx, breadcrumbs)"]
     end
     relay["RELAY — offline-first gateway<br/>persist-before-ACK · spool · retries · LSAK"]
     trace["TRACE — backend + UI<br/>grouping · symbolication · alerts · dashboards"]
@@ -21,7 +21,7 @@ flowchart TB
 
 | Platform behavior | How the simulator shows it |
 |---|---|
-| **Protocol** | Encodes LEP v2 envelopes byte-exact (magic `LSTP`, header+payload CRC-32, TLV records for identity, CPU/fault registers, breadcrumbs, heap, metrics, resets) |
+| **Protocol** | Encodes shipped-product LEP v1 envelopes byte-exact (magic `LSTP`, header+payload CRC-32, TLV records for identity, CPU/fault registers, breadcrumbs, heap, metrics, resets); v2 is a reference only, not emitted by default |
 | **Every transport** | HTTP (single + binary batch), persistent TCP with COBS framing, fire-and-forget UDP — each device archetype is pinned to one |
 | **LSAK acknowledgements** | TCP devices read `LSAK` frames from Relay and credit `stored`/`duplicate`/`nack-*` per event ID |
 | **Offline-first** | During network outages devices park evidence in a bounded ring buffer (newest wins) and flush FIFO on reconnect — duplicates get deduped by event ID downstream |
@@ -33,9 +33,10 @@ flowchart TB
 From the distribution repo (which holds `docker-compose.yml`):
 
 ```bash
-git clone --recurse-submodules https://github.com/laststate/laststate.git
+git clone https://github.com/laststate/laststate.git
 cd laststate
-docker compose up --build
+git submodule update --init trace relay simulator
+docker compose --profile demo up --build
 ```
 
 Then watch:
