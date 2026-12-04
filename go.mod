@@ -1,6 +1,6 @@
 module github.com/laststate/simulator
 
-go 1.26.6
+go 1.26.11
 
 require github.com/prometheus/client_golang v1.24.1
 

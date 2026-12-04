@@ -1,0 +1,29 @@
+name: Fuzz
+
+# Go native fuzzing. Scorecard's Fuzzing check detects `func Fuzz*` in
+# *_test.go; this workflow runs short fuzzing sessions in CI as well.
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '53 1 * * 3'
+  workflow_dispatch:
+
+permissions: contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Fuzz LEP Validate
+        run: go test ./internal/lep -run=^$ -fuzz=FuzzValidate -fuzztime=30s
+      - name: Fuzz LSAK ParseLSAK
+        run: go test ./internal/lep -run=^$ -fuzz=FuzzParseLSAK -fuzztime=30s
+      - name: Fuzz COBS Decode
+        run: go test ./internal/transport -run=^$ -fuzz=FuzzCOBSDecode -fuzztime=30s

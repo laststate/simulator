@@ -1,0 +1,49 @@
+name: Scorecard
+
+on:
+  # Run on pushes to the default branch, periodically, on demand, and when
+  # branch protection settings change. NOTE: this workflow publishes results
+  # only when run on the upstream repository with the right token; locally it
+  # is scaffolding (nothing is pushed).
+  push:
+    branches: [main]
+  schedule:
+    - cron: '29 6 * * 1'
+  workflow_dispatch:
+  branch_protection_rule:
+
+permissions: contents: read
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run Scorecard
+        # ossf/scorecard-action pinned to a full commit SHA (v2.6.0).
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          # Publish results to OpenSSF Scorecard API (requires id-token: write).
+          publish_results: true
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: scorecard-results
+          path: results.sarif
+          retention-days: 5
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          sarif_file: results.sarif
