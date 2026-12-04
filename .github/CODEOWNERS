@@ -1,0 +1,12 @@
+# Code owners. Every change requires review by the listed owner(s).
+# See https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+#
+# NOTE: '@laststate' is the repository owner org. Maintainers should replace
+# with specific team/user handles (e.g. @laststate/security) and enable branch
+# protection "Require review from Code Owners". See BEST-PRACTICES-EVIDENCE.md.
+
+*                       @laststate
+/.github/               @laststate
+SECURITY.md             @laststate
+security.txt            @laststate
+Dockerfile              @laststate

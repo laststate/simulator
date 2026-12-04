@@ -1,0 +1,9 @@
+# RFC 9116 security.txt - https://securitytxt.org
+Contact: https://github.com/laststate/simulator/security/advisories/new
+Contact: https://github.com/laststate/simulator/security/policy
+Expires: 2027-12-03T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://github.com/laststate/simulator/blob/main/security.txt
+Canonical: https://github.com/laststate/simulator/blob/main/.well-known/security.txt
+Policy: https://github.com/laststate/simulator/blob/main/SECURITY.md
+
