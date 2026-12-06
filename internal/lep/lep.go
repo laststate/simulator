@@ -8,7 +8,7 @@
 //	 4      version (1 or 2)
 //	 5      event type
 //	 6      architecture code
-//	 7      flags (bit0 authenticated, bit1 encrypted, bit2 AEAD, bit3 compressed)
+//	 7      flags (bit0 authenticated, bit1 encrypted, bit2 AEAD, bit3 truncated, bit4 compressed)
 //	 8..12  sequence (per device, monotonic)
 //	12..16  event ID (random, echoed by LSAK ACKs)
 //	16..20  payload length
@@ -73,7 +73,8 @@ const (
 
 // Flags.
 const (
-	FlagCompressed uint8 = 1 << 3
+	FlagCompressed uint8 = 1 << 4
+	FlagTruncated  uint8 = 1 << 3
 )
 
 // TLV is one payload record.
@@ -214,4 +215,30 @@ func AckName(status uint8) string {
 		return "nack-internal"
 	}
 	return "unknown"
+}
+
+// ParseTLVs parses a TLV stream: type u16 | length u16 | value. Unknown types
+// are preserved; type 0 and truncated records are rejected.
+func ParseTLVs(payload []byte) ([]TLV, error) {
+	var out []TLV
+	off := 0
+	for off < len(payload) {
+		if len(payload)-off < 4 {
+			return nil, errors.New("truncated TLV header")
+		}
+		typ := binary.LittleEndian.Uint16(payload[off:])
+		ln := int(binary.LittleEndian.Uint16(payload[off+2:]))
+		off += 4
+		if typ == 0 {
+			return nil, errors.New("TLV type 0 is illegal")
+		}
+		if ln > len(payload)-off {
+			return nil, errors.New("truncated TLV value")
+		}
+		val := make([]byte, ln)
+		copy(val, payload[off:off+ln])
+		out = append(out, TLV{Type: typ, Value: val})
+		off += ln
+	}
+	return out, nil
 }
