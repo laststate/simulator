@@ -9,7 +9,8 @@ on:
     - cron: '53 1 * * 3'
   workflow_dispatch:
 
-permissions: contents: read
+permissions:
+  contents: read
 
 jobs:
   fuzz:
