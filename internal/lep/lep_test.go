@@ -6,6 +6,17 @@ import (
 	"testing"
 )
 
+func TestEncodeValidateV3Plain(t *testing.T) {
+	raw := Encode(Version3, TypeCrash, ArchCortexM, 0, 1, 7, []TLV{{Type: TLVIdentity, Value: []byte("v3")}})
+	if err := Validate(raw); err != nil {
+		t.Fatalf("plain v3 envelope must validate: %v", err)
+	}
+	raw[7] = 0x20 // hybrid flag without the metadata layout this validator skips
+	if err := Validate(raw); err == nil {
+		t.Fatal("v3 envelope with security flags must be rejected by the plain validator")
+	}
+}
+
 func TestEncodeValidateRoundTrip(t *testing.T) {
 	tlvs := []TLV{
 		{Type: TLVIdentity, Value: []byte("identity-blob")},

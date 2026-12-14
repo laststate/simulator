@@ -29,6 +29,7 @@ const (
 	Magic      = "LSTP"
 	Version1   = 1
 	Version2   = 2
+	Version3   = 3
 )
 
 // Event types.
@@ -142,7 +143,12 @@ func Validate(raw []byte) error {
 	if string(raw[0:4]) != Magic {
 		return ErrBadEnvelope
 	}
-	if v := raw[4]; v != Version1 && v != Version2 {
+	if v := raw[4]; v != Version1 && v != Version2 && v != Version3 {
+		return ErrBadEnvelope
+	}
+	// This validator is for plain envelopes produced by the simulator; a v3
+	// envelope with security flags carries hybrid metadata it cannot skip.
+	if raw[4] == Version3 && raw[7] != 0 {
 		return ErrBadEnvelope
 	}
 	payloadLen := int(binary.LittleEndian.Uint32(raw[16:20]))
