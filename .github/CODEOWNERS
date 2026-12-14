@@ -3,7 +3,7 @@
 #
 # NOTE: '@laststate' is the repository owner org. Maintainers should replace
 # with specific team/user handles (e.g. @laststate/security) and enable branch
-# protection "Require review from Code Owners". See BEST-PRACTICES-EVIDENCE.md.
+# protection "Require review from Code Owners".
 
 *                       @laststate
 /.github/               @laststate
